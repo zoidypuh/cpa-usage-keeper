@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { UsageActivityBlock, UsageActivityResponse } from '@/lib/types';
 import { formatCompactNumber } from '@/utils/usage';
 import { ActivityHeatmapGrid } from './ActivityHeatmapGrid';
-import styles from '@/pages/UsagePage.module.scss';
+import styles from './OverviewActivity.module.scss';
 
 export function calculateTokenActivityLevels(values: readonly number[]): number[] {
   const positiveValues = values.filter((value) => Number.isFinite(value) && value > 0).sort((left, right) => left - right);
@@ -56,7 +56,6 @@ export function TokenActivityCard({ activity, loading, requestIdentity }: TokenA
           <div className="keeper-card-title-track">
             <h3 className="keeper-card-title">{t('usage_stats.token_activity_title')}</h3>
           </div>
-          <p className="keeper-card-subtitle">{t('usage_stats.token_activity_subtitle')}</p>
         </div>
         <div className={styles.activitySummary} data-activity-summary="token">
           <span className={styles.activitySummaryLabel}>{t('usage_stats.token_activity_total_tokens')}</span>

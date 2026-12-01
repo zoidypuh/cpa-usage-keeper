@@ -1,13 +1,16 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-alpine AS web-builder
+ARG NODE_IMAGE=node:24-alpine3.24
+ARG GO_IMAGE=golang:1.26-alpine3.24
+
+FROM ${NODE_IMAGE} AS web-builder
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.26-alpine AS go-builder
+FROM ${GO_IMAGE} AS go-builder
 WORKDIR /app
 RUN apk add --no-cache build-base
 COPY go.mod go.sum ./

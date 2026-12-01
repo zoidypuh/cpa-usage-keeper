@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import type { UsageEventRequestLogResponse, UsageEventsResponse } from '@/lib/types';
+import { requestEventsBaselinePage, requestEventsLiveReady } from './requestEventsLiveFixture';
 
 const api = vi.hoisted(() => ({
   fetchUsageEventRequestLog: vi.fn(),
@@ -28,9 +29,14 @@ vi.mock('@/lib/api', async (importOriginal) => ({
   }),
   fetchVersion: async () => ({ version: 'test' }),
   fetchCpaApiKeyOptions: async () => ({ options: [] }),
+  fetchCpaApiKeySettings: async () => ({ items: [] }),
+  fetchAuthSessions: async () => ({ items: [] }),
+  fetchPricingModels: async () => ({ models: [], config_revision: 0 }),
+  fetchPricingModelOptions: async () => ({ models: [] }),
+  fetchCurrentPricingRecalculation: async () => null,
   fetchUsageEventModelFilterOptions: async () => ({ models: [] }),
   fetchUsageEventSourceFilterOptions: async () => ({ sources: [] }),
-  fetchUsageEvents: async (): Promise<UsageEventsResponse> => ({
+  fetchUsageEvents: async (): Promise<UsageEventsResponse> => requestEventsBaselinePage({
     events: [{
       id: '42',
       request_id: 'req-42',
@@ -53,6 +59,7 @@ vi.mock('@/lib/api', async (importOriginal) => ({
     page_size: 50,
     total_pages: 1,
   }),
+  openUsageEventsLive: async (_request: unknown, _options: unknown, signal: AbortSignal): Promise<Response> => requestEventsLiveReady(signal),
 }));
 
 import { UsagePage } from '../UsagePage';
@@ -91,6 +98,7 @@ describe('UsagePage runtime behavior', () => {
   };
 
   it('preserves Safari menu clicks when native mouse focus falls back to an ancestor', async () => {
+    const networkFetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected unmocked network request'));
     await render();
     const trigger = container.querySelector<HTMLButtonElement>('[data-dashboard-page-trigger]')!;
     await act(async () => trigger.click());
@@ -107,6 +115,7 @@ describe('UsagePage runtime behavior', () => {
     await act(async () => next.click());
     expect(window.location.pathname).toBe('/settings');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(networkFetch).not.toHaveBeenCalled();
   });
 
   const openPendingRequestLog = async () => {
