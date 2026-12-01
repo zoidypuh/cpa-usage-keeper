@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/lib/api'
-import { resolveCredentialStatusFailure } from '../useCredentialsTabData'
+import { resolveCredentialStatusFailure } from '../useCredentialMutations'
 
 describe('resolveCredentialStatusFailure', () => {
   it('refreshes the list after a 404 because the local page is stale', () => {
@@ -29,6 +29,14 @@ describe('resolveCredentialStatusFailure', () => {
     expect(resolveCredentialStatusFailure('credential', new ApiError('unauthorized', 401))).toEqual({
       authRequired: true,
       noticeKey: 'usage_stats.credentials_status_update_failed',
+      refresh: false,
+    })
+  })
+
+  it('explains a changed configuration without retrying or refreshing automatically', () => {
+    expect(resolveCredentialStatusFailure('ai-provider', new ApiError('credential configuration changed', 412))).toEqual({
+      authRequired: false,
+      noticeKey: 'usage_stats.credentials_config_changed',
       refresh: false,
     })
   })

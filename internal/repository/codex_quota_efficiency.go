@@ -2,9 +2,7 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -17,21 +15,33 @@ import (
 	"gorm.io/plugin/dbresolver"
 )
 
-// codexQuotaEfficiencyCycleWork 把公开周期 DTO 与本次 UsageEvent 流的查询边界放在一起。
-type codexQuotaEfficiencyCycleWork struct {
-	// record 是后续同时累加周期总量和区间量的唯一对象。
-	record *repositorydto.CodexQuotaEfficiencyCycle
-	// queryStart 遵循周期理论起点及相邻周期切分边界，不用首次观察时间冒充周期开始。
-	queryStart time.Time
-	// queryEnd 对已结束周期等于角色有效终点，对当前周期固定截到 GeneratedAt。
-	queryEnd time.Time
-}
-
 // codexQuotaEfficiencyCyclePeriod 保存一个角色周期在查询层实际生效的半开时间边界。
 type codexQuotaEfficiencyCyclePeriod struct {
 	start   time.Time
 	end     time.Time
 	current bool
+}
+
+// codexQuotaEfficiencySegmentRow 保留百分比摘要、下降区间及持久化统计所需的字段。
+type codexQuotaEfficiencySegmentRow struct {
+	ID                             int64
+	CycleID                        int64
+	RemainingPercent               int
+	FirstObservedAt                codexQuotaEfficiencyObservedTime
+	LastObservedAt                 codexQuotaEfficiencyObservedTime
+	ObservationCount               int64
+	TransitionRequests             int64
+	TransitionSuccessfulRequests   int64
+	TransitionFailedRequests       int64
+	TransitionInputTokens          int64
+	TransitionOutputTokens         int64
+	TransitionReasoningTokens      int64
+	TransitionCacheReadTokens      int64
+	TransitionCacheCreationTokens  int64
+	TransitionTotalTokens          int64
+	TransitionCostUSD              float64
+	TransitionUnavailableCostCount int64
+	TransitionUsageReady           bool
 }
 
 // codexQuotaEfficiencyUsageEventRow 只保存周期和区间累计所需的已存请求事实。
@@ -64,7 +74,7 @@ func BuildCodexQuotaEfficiencyHistory(ctx context.Context, db *gorm.DB, query re
 	if query.Provider == "" {
 		query.Provider = "codex"
 	}
-	if _, ok := repositorydto.QuotaWindowKey(query.Provider, "primary"); !ok {
+	if _, ok := repositorydto.LookupQuotaHistoryProvider(query.Provider); !ok {
 		return result, fmt.Errorf("unsupported quota history provider %q", query.Provider)
 	}
 	if query.AuthIndex == "" {
@@ -103,14 +113,12 @@ func BuildCodexQuotaEfficiencyHistory(ctx context.Context, db *gorm.DB, query re
 
 	// 角色是稳定选择身份；同一个 Primary/Secondary 的 5h、Weekly、Monthly 周期共同进入完整历史。
 	selectedCycles := make([]entities.QuotaCycle, 0, len(cycles))
-	cycleIDs := make([]int64, 0, len(cycles))
 	for _, cycle := range cycles {
 		windowRole, ok := repositorydto.QuotaWindowRole(query.Provider, cycle.QuotaKey)
 		if !ok || windowRole != selected.WindowRole {
 			continue
 		}
 		selectedCycles = append(selectedCycles, cycle)
-		cycleIDs = append(cycleIDs, cycle.ID)
 	}
 	if len(selectedCycles) == 0 {
 		return result, nil
@@ -121,42 +129,62 @@ func BuildCodexQuotaEfficiencyHistory(ctx context.Context, db *gorm.DB, query re
 	}
 	periods := buildCodexQuotaEfficiencyCyclePeriods(selectedCycles, currentCycleID, query.Now)
 
-	// 所有子段用一次 IN 查询读出；每周期最多 101 个整数桶，不允许对父周期逐条 Preload。
-	var segments []entities.QuotaPercentSegment
+	// 完整父周期先决定窗口及相邻切分，随后只为最终可返回的周期读取子段。
+	returnedCycles := selectedCycles[:0]
+	cycleIDs := make([]int64, 0, len(selectedCycles))
+	for _, cycle := range selectedCycles {
+		period := periods[cycle.ID]
+		if !period.start.Before(period.end) || period.end.Before(query.RangeStart) {
+			continue
+		}
+		if !period.current && period.end.After(query.Now) {
+			continue
+		}
+		returnedCycles = append(returnedCycles, cycle)
+		cycleIDs = append(cycleIDs, cycle.ID)
+	}
+	if len(returnedCycles) == 0 {
+		// 有父历史但无有效周期时，原响应保留非 nil 的空周期列表。
+		result.Cycles = make([]repositorydto.CodexQuotaEfficiencyCycle, 0)
+		return result, nil
+	}
+
+	// 所有子段用一次轻量 IN 查询读出，不允许对父周期逐条 Preload。
+	// 一元 + 只绕过 DATETIME 声明解析，保留原值类型；排序限定原列，避免 alias 触发额外排序。
+	var segments []codexQuotaEfficiencySegmentRow
 	if err := db.WithContext(ctx).Clauses(dbresolver.Read).
+		Table("quota_percent_segments").
+		Select(`id, cycle_id, remaining_percent, +first_observed_at AS first_observed_at, +last_observed_at AS last_observed_at, observation_count,
+			transition_requests, transition_successful_requests, transition_failed_requests,
+			transition_input_tokens, transition_output_tokens, transition_reasoning_tokens,
+			transition_cache_read_tokens, transition_cache_creation_tokens, transition_total_tokens,
+			transition_cost_usd, transition_unavailable_cost_count, transition_usage_ready`).
 		Where("cycle_id IN ?", cycleIDs).
-		Order("cycle_id ASC, first_observed_at ASC, id ASC").
+		Order("quota_percent_segments.cycle_id ASC, quota_percent_segments.first_observed_at ASC, quota_percent_segments.id ASC").
 		Find(&segments).Error; err != nil {
 		return result, fmt.Errorf("list codex quota efficiency segments: %w", err)
 	}
-	segmentsByCycle := make(map[int64][]entities.QuotaPercentSegment, len(selectedCycles))
-	for _, segment := range segments {
-		segmentsByCycle[segment.CycleID] = append(segmentsByCycle[segment.CycleID], segment)
+	segmentsByCycle := make(map[int64][]codexQuotaEfficiencySegmentRow, len(returnedCycles))
+	for start := 0; start < len(segments); {
+		end := start + 1
+		for end < len(segments) && segments[end].CycleID == segments[start].CycleID {
+			end++
+		}
+		// SQL 已按周期及观察顺序排列；只读视图共享底层数组并限制容量，避免复制或跨组追加。
+		segmentsByCycle[segments[start].CycleID] = segments[start:end:end]
+		start = end
 	}
 
-	// 先建立全部指针对象再聚合；统一列表状态完全由本次固定的 now 判定。
-	works := make([]codexQuotaEfficiencyCycleWork, 0, len(selectedCycles))
-	records := make([]*repositorydto.CodexQuotaEfficiencyCycle, 0, len(selectedCycles))
-	for _, cycle := range selectedCycles {
+	// 纯表读取：直接从 quota_cycles 与 quota_percent_segments 持久化列组装响应，不访问 usage_events 或 usage_events_archive。
+	result.Cycles = make([]repositorydto.CodexQuotaEfficiencyCycle, 0, len(returnedCycles))
+	for _, cycle := range returnedCycles {
 		period := periods[cycle.ID]
-		// 新周期的理论起点可能完全覆盖较短的旧周期；此时旧周期没有可展示、可归属的有效区间。
-		if !period.start.Before(period.end) {
-			continue
-		}
-		if period.end.Before(query.RangeStart) {
-			continue
-		}
-		active := period.current
-		ended := !period.end.After(query.Now)
-		if !active && !ended {
-			continue
-		}
 		status := "completed"
-		if active {
+		if period.current {
 			status = "current"
 		}
 		firstPercent, lastPercent, observationCount := quotaCyclePercentSummary(segmentsByCycle[cycle.ID])
-		record := &repositorydto.CodexQuotaEfficiencyCycle{
+		record := repositorydto.CodexQuotaEfficiencyCycle{
 			ID:                    cycle.ID,
 			Status:                status,
 			WindowSeconds:         cycle.WindowSeconds,
@@ -169,28 +197,25 @@ func BuildCodexQuotaEfficiencyHistory(ctx context.Context, db *gorm.DB, query re
 			FirstRemainingPercent: firstPercent,
 			LastRemainingPercent:  lastPercent,
 			ObservationCount:      observationCount,
-			Usage:                 repositorydto.CodexQuotaEfficiencyUsage{CostAvailable: true},
-			Transitions:           buildCodexQuotaEfficiencyTransitions(segmentsByCycle[cycle.ID]),
+			UsageReady:            cycle.UsageReady,
+			CostStale:             cycle.CostStale,
+			Usage: repositorydto.CodexQuotaEfficiencyUsage{
+				Requests:            cycle.Requests,
+				SuccessfulRequests:  cycle.SuccessfulRequests,
+				FailedRequests:      cycle.FailedRequests,
+				InputTokens:         cycle.InputTokens,
+				OutputTokens:        cycle.OutputTokens,
+				ReasoningTokens:     cycle.ReasoningTokens,
+				CacheReadTokens:     cycle.CacheReadTokens,
+				CacheCreationTokens: cycle.CacheCreationTokens,
+				TotalTokens:         cycle.TotalTokens,
+				TotalCostUSD:        cycle.CostUSD,
+				CostAvailable:       cycle.UnavailableCostCount == 0 && !cycle.CostStale,
+			},
+			Transitions: buildPersistedCodexQuotaEfficiencyTransitions(segmentsByCycle[cycle.ID], cycle.CostStale),
 		}
-		queryEnd := period.end
-		if active {
-			queryEnd = query.Now
-		}
-		records = append(records, record)
-		works = append(works, codexQuotaEfficiencyCycleWork{record: record, queryStart: period.start, queryEnd: queryEnd})
-	}
-
-	// 单次有序流从周期理论起点读取已存费用，首个额度观察前的请求仍计入周期。
-	if err := streamCodexQuotaEfficiencyUsage(ctx, db, query.Provider, query.AuthIndex, works); err != nil {
-		return result, err
-	}
-	// 流式聚合结束后再计算每百分点值，保证可用性已吸收区间内所有事件。
-	for _, work := range works {
-		finalizeCodexQuotaEfficiencyTransitions(work.record)
-	}
-	result.Cycles = make([]repositorydto.CodexQuotaEfficiencyCycle, 0, len(records))
-	for _, record := range records {
-		result.Cycles = append(result.Cycles, *record)
+		finalizeCodexQuotaEfficiencyTransitions(&record)
+		result.Cycles = append(result.Cycles, record)
 	}
 	// 当前周期固定优先；历史按角色实际结束时间倒序，窗口切换不会继续沿用更远的原始 reset。
 	sort.SliceStable(result.Cycles, func(left, right int) bool {
@@ -200,17 +225,6 @@ func BuildCodexQuotaEfficiencyHistory(ctx context.Context, db *gorm.DB, query re
 		return result.Cycles[left].EffectiveEndedAt.After(result.Cycles[right].EffectiveEndedAt)
 	})
 	return result, nil
-}
-
-func codexWindowRoleFromQuotaKey(quotaKey string) (string, bool) {
-	switch quotaKey {
-	case codexPrimaryQuotaKey:
-		return string(entities.CodexQuotaWindowRolePrimary), true
-	case codexSecondaryQuotaKey:
-		return string(entities.CodexQuotaWindowRoleSecondary), true
-	default:
-		return "", false
-	}
 }
 
 func codexQuotaEfficiencyWindowKind(windowSeconds int64) *string {
@@ -228,7 +242,7 @@ func codexQuotaEfficiencyWindowKind(windowSeconds int64) *string {
 	return &kind
 }
 
-func quotaCyclePercentSummary(segments []entities.QuotaPercentSegment) (*int, *int, int64) {
+func quotaCyclePercentSummary(segments []codexQuotaEfficiencySegmentRow) (*int, *int, int64) {
 	if len(segments) == 0 {
 		return nil, nil, 0
 	}
@@ -241,37 +255,43 @@ func quotaCyclePercentSummary(segments []entities.QuotaPercentSegment) (*int, *i
 	return &first, &last, observationCount
 }
 
-func buildCodexQuotaEfficiencyWindows(cycles []entities.QuotaCycle, now time.Time) []repositorydto.CodexQuotaEfficiencyWindow {
-	return buildQuotaEfficiencyWindows(cycles, "codex", now)
-}
-
 func buildQuotaEfficiencyWindows(cycles []entities.QuotaCycle, provider string, now time.Time) []repositorydto.CodexQuotaEfficiencyWindow {
 	// 上游角色是稳定窗口身份；每个角色只保留最近一次观察到的周期长度作为选择器标题。
-	latestCycleByRole := make(map[string]entities.QuotaCycle, 2)
+	latestCycleByRole := make(map[string]entities.QuotaCycle)
+	specByRole := make(map[string]repositorydto.QuotaWindowSpec)
 	for _, cycle := range cycles {
-		role, ok := repositorydto.QuotaWindowRole(provider, cycle.QuotaKey)
+		spec, ok := repositorydto.QuotaWindowSpecByKey(provider, cycle.QuotaKey)
 		if !ok {
 			continue
 		}
-		latest, found := latestCycleByRole[role]
+		latest, found := latestCycleByRole[spec.WindowRole]
 		if !found || cycle.LastObservedAt.After(latest.LastObservedAt) || (cycle.LastObservedAt.Equal(latest.LastObservedAt) && cycle.ID > latest.ID) {
-			latestCycleByRole[role] = cycle
+			latestCycleByRole[spec.WindowRole] = cycle
+			specByRole[spec.WindowRole] = spec
 		}
 	}
 	windows := make([]repositorydto.CodexQuotaEfficiencyWindow, 0, len(latestCycleByRole))
 	for role, cycle := range latestCycleByRole {
+		spec := specByRole[role]
 		// 历史入口只由该角色是否还有记录决定，删除或上游角色变化不能隐藏另一份历史。
 		windows = append(windows, repositorydto.CodexQuotaEfficiencyWindow{
 			WindowRole:      role,
+			GroupKey:        spec.GroupKey,
+			GroupLabel:      spec.GroupLabel,
 			WindowKind:      codexQuotaEfficiencyWindowKind(cycle.WindowSeconds),
 			WindowSeconds:   cycle.WindowSeconds,
 			HasCurrentCycle: !now.Before(cycle.WindowStartedAt) && now.Before(cycle.ResetAt),
 			LastObservedAt:  cycle.LastObservedAt,
 		})
 	}
-	// 确定性顺序让前端键盘切换稳定：Primary 固定优先，Secondary 固定随后。
+	// 按规格声明的 Order 升序确定性排列，同次刷新时间相同时优先选中排在最前的窗口。
 	sort.Slice(windows, func(left, right int) bool {
-		return windows[left].WindowRole == string(entities.CodexQuotaWindowRolePrimary) && windows[right].WindowRole != string(entities.CodexQuotaWindowRolePrimary)
+		leftSpec := specByRole[windows[left].WindowRole]
+		rightSpec := specByRole[windows[right].WindowRole]
+		if leftSpec.Order != rightSpec.Order {
+			return leftSpec.Order < rightSpec.Order
+		}
+		return windows[left].WindowRole < windows[right].WindowRole
 	})
 	return windows
 }
@@ -350,7 +370,7 @@ func buildCodexQuotaEfficiencyCyclePeriods(cycles []entities.QuotaCycle, current
 	return periods
 }
 
-func buildCodexQuotaEfficiencyTransitions(segments []entities.QuotaPercentSegment) []repositorydto.CodexQuotaEfficiencyTransition {
+func buildPersistedCodexQuotaEfficiencyTransitions(segments []codexQuotaEfficiencySegmentRow, cycleCostStale bool) []repositorydto.CodexQuotaEfficiencyTransition {
 	transitions := make([]repositorydto.CodexQuotaEfficiencyTransition, 0, max(0, len(segments)-1))
 	for index := 1; index < len(segments); index++ {
 		previous := segments[index-1]
@@ -360,140 +380,34 @@ func buildCodexQuotaEfficiencyTransitions(segments []entities.QuotaPercentSegmen
 		if points <= 0 {
 			continue
 		}
+		costAvailable := current.TransitionUnavailableCostCount == 0 && !cycleCostStale
 		transition := repositorydto.CodexQuotaEfficiencyTransition{
 			FromRemainingPercent: previous.RemainingPercent,
 			ToRemainingPercent:   current.RemainingPercent,
 			PercentagePoints:     points,
 			IsDirect:             points == 1,
 			// 前一百分比首次出现后的请求共同消耗这一档额度；重复观察不能把区间起点向后推。
-			IntervalStartedAt:     previous.FirstObservedAt,
-			IntervalEndedAt:       current.FirstObservedAt,
-			Usage:                 repositorydto.CodexQuotaEfficiencyUsage{CostAvailable: true},
-			CostPerPointAvailable: true,
+			IntervalStartedAt: previous.FirstObservedAt.Time,
+			IntervalEndedAt:   current.FirstObservedAt.Time,
+			UsageReady:        current.TransitionUsageReady,
+			Usage: repositorydto.CodexQuotaEfficiencyUsage{
+				Requests:            current.TransitionRequests,
+				SuccessfulRequests:  current.TransitionSuccessfulRequests,
+				FailedRequests:      current.TransitionFailedRequests,
+				InputTokens:         current.TransitionInputTokens,
+				OutputTokens:        current.TransitionOutputTokens,
+				ReasoningTokens:     current.TransitionReasoningTokens,
+				CacheReadTokens:     current.TransitionCacheReadTokens,
+				CacheCreationTokens: current.TransitionCacheCreationTokens,
+				TotalTokens:         current.TransitionTotalTokens,
+				TotalCostUSD:        current.TransitionCostUSD,
+				CostAvailable:       costAvailable,
+			},
+			CostPerPointAvailable: costAvailable,
 		}
 		transitions = append(transitions, transition)
 	}
 	return transitions
-}
-
-// streamCodexQuotaEfficiencyUsage 按时间索引流式归属周期与区间，费用仅取事件持久列。
-func streamCodexQuotaEfficiencyUsage(ctx context.Context, db *gorm.DB, provider string, authIndex string, works []codexQuotaEfficiencyCycleWork) error {
-	if len(works) == 0 {
-		return nil
-	}
-	// 有序事件流与周期时间线同向前进，每条事件无需遍历全部周期或变化区间。
-	sort.Slice(works, func(left, right int) bool {
-		if !works[left].queryStart.Equal(works[right].queryStart) {
-			return works[left].queryStart.Before(works[right].queryStart)
-		}
-		if !works[left].queryEnd.Equal(works[right].queryEnd) {
-			return works[left].queryEnd.Before(works[right].queryEnd)
-		}
-		return works[left].record.ID < works[right].record.ID
-	})
-	globalStart := works[0].queryStart
-	globalEnd := works[0].queryEnd
-	for _, work := range works[1:] {
-		if work.queryStart.Before(globalStart) {
-			globalStart = work.queryStart
-		}
-		if work.queryEnd.After(globalEnd) {
-			globalEnd = work.queryEnd
-		}
-	}
-
-	// 同一 auth_index 热更新后可能换 provider，事件统计与额度周期必须同源。
-	// SQLite 只做索引范围扫描和时间排序；Rows 迭代器避免把整个月的事件装入 Go 切片。
-	rows, err := db.WithContext(ctx).Clauses(dbresolver.Read).Raw(`SELECT
-		timestamp, COALESCE(failed, 0), COALESCE(input_tokens, 0), COALESCE(output_tokens, 0), COALESCE(reasoning_tokens, 0),
-		cache_read_tokens, cache_creation_tokens, COALESCE(total_tokens, 0), cost_usd, cost_available
-	FROM usage_events INDEXED BY idx_usage_events_auth_index_timestamp_id
-	WHERE auth_type = ? AND auth_index = ? AND provider = ? AND timestamp >= ? AND timestamp < ?
-	ORDER BY timestamp ASC, id ASC`,
-		"oauth", authIndex, provider, timeutil.FormatStorageTime(globalStart), timeutil.FormatStorageTime(globalEnd)).Rows()
-	if err != nil {
-		return fmt.Errorf("stream codex quota efficiency usage: %w", err)
-	}
-	defer rows.Close()
-
-	workIndex := 0
-	transitionIndex := 0
-	// 投影列固定，直接读取并复用行对象，避免为每条请求重复执行 GORM 结构体映射。
-	var event codexQuotaEfficiencyUsageEventRow
-	var storedCost sql.NullFloat64
-	var storedAvailable sql.NullBool
-	for rows.Next() {
-		if err := rows.Scan(
-			&event.Timestamp, &event.Failed, &event.InputTokens, &event.OutputTokens, &event.ReasoningTokens,
-			&event.CacheReadTokens, &event.CacheCreationTokens, &event.TotalTokens, &storedCost, &storedAvailable,
-		); err != nil {
-			return fmt.Errorf("scan codex quota efficiency usage: %w", err)
-		}
-		event.Timestamp = timeutil.NormalizeStorageTime(event.Timestamp)
-		// 右边界属于下一周期；跨过任意历史空洞时指针仍只向前移动。
-		for workIndex < len(works) && !event.Timestamp.Before(works[workIndex].queryEnd) {
-			workIndex++
-			transitionIndex = 0
-		}
-		if workIndex >= len(works) {
-			break
-		}
-		work := &works[workIndex]
-		if event.Timestamp.Before(work.queryStart) {
-			continue
-		}
-		if !storedCost.Valid || !storedAvailable.Valid || math.IsNaN(storedCost.Float64) || math.IsInf(storedCost.Float64, 0) {
-			return fmt.Errorf("codex quota efficiency usage has unbackfilled or invalid stored cost")
-		}
-		event.CostUSD, event.CostAvailable = storedCost.Float64, storedAvailable.Bool
-		if err := addCodexQuotaEfficiencyUsage(&work.record.Usage, event); err != nil {
-			return fmt.Errorf("codex quota efficiency cycle: %w", err)
-		}
-
-		transitions := work.record.Transitions
-		// 只在事件真正越过右边界时才前进，边界同时刻的所有事件都归前一次下降。
-		for transitionIndex < len(transitions) && event.Timestamp.After(transitions[transitionIndex].IntervalEndedAt) {
-			transitionIndex++
-		}
-		if transitionIndex >= len(transitions) {
-			continue
-		}
-		transition := &transitions[transitionIndex]
-		if event.Timestamp.After(transition.IntervalStartedAt) && !event.Timestamp.After(transition.IntervalEndedAt) {
-			if err := addCodexQuotaEfficiencyUsage(&transition.Usage, event); err != nil {
-				return fmt.Errorf("codex quota efficiency transition: %w", err)
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate codex quota efficiency usage: %w", err)
-	}
-
-	return nil
-}
-
-// addCodexQuotaEfficiencyUsage 只累计已存费用与原 Token，并使不可用状态逐事件传播。
-func addCodexQuotaEfficiencyUsage(target *repositorydto.CodexQuotaEfficiencyUsage, event codexQuotaEfficiencyUsageEventRow) error {
-	target.Requests++
-	if event.Failed {
-		target.FailedRequests++
-	} else {
-		target.SuccessfulRequests++
-	}
-	target.InputTokens += event.InputTokens
-	target.OutputTokens += event.OutputTokens
-	target.ReasoningTokens += event.ReasoningTokens
-	target.CacheReadTokens += event.CacheReadTokens
-	target.CacheCreationTokens += event.CacheCreationTokens
-	target.TotalTokens += event.TotalTokens
-	target.TotalCostUSD += event.CostUSD
-	if math.IsInf(target.TotalCostUSD, 0) {
-		return fmt.Errorf("stored cost overflow")
-	}
-	if !event.CostAvailable {
-		target.CostAvailable = false
-	}
-	return nil
 }
 
 func finalizeCodexQuotaEfficiencyTransitions(cycle *repositorydto.CodexQuotaEfficiencyCycle) {

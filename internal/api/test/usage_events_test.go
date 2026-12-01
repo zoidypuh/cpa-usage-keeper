@@ -3,6 +3,7 @@ package test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	. "cpa-usage-keeper/internal/api"
 	"cpa-usage-keeper/internal/auth"
 	"cpa-usage-keeper/internal/entities"
+	"cpa-usage-keeper/internal/repository"
 	"cpa-usage-keeper/internal/service"
 	servicedto "cpa-usage-keeper/internal/service/dto"
 	"gorm.io/gorm"
@@ -299,38 +301,39 @@ func TestUsageEventsReturnsFilteredRows(t *testing.T) {
 	time.Local = location
 
 	provider := &usageEventsStub{events: []servicedto.UsageEventRecord{{
-		ID:                  42,
-		Timestamp:           time.Date(2026, 4, 22, 11, 0, 0, 0, time.UTC),
-		Model:               "claude-sonnet",
-		ModelAlias:          "sonnet-business",
-		ResponseModel:       "actual-model",
-		ReasoningEffort:     "medium",
-		ServiceTier:         "auto",
-		ResponseServiceTier: "default",
-		ClientIP:            new("192.0.2.10"),
-		XForwardedFor:       new("203.0.113.5, 198.51.100.8"),
-		UserAgent:           new("test-client/1.0"),
-		ExecutorType:        "responses",
-		Endpoint:            "POST /v1/responses",
-		AuthType:            "apikey",
-		RequestID:           "req-log-42",
-		Provider:            "OpenAI Mirror",
-		Source:              "sk-provider-key",
-		AuthIndex:           "2",
-		Failed:              false,
-		StatusCode:          new(200),
-		Stream:              new(true),
-		LatencyMS:           2000,
-		TTFTMS:              new(int64(45)),
-		InputTokens:         10,
-		OutputTokens:        61,
-		ReasoningTokens:     2,
-		CacheReadTokens:     3,
-		CacheCreationTokens: 4,
-		TotalTokens:         18,
-		CostUSD:             0.1234,
-		CostAvailable:       true,
-		PricingStyle:        "claude",
+		ID:                   42,
+		Timestamp:            time.Date(2026, 4, 22, 11, 0, 0, 0, time.UTC),
+		Model:                "claude-sonnet",
+		ModelAlias:           "sonnet-business",
+		ResponseModel:        "actual-model",
+		EffectiveServiceTier: "priority",
+		ReasoningEffort:      "medium",
+		ServiceTier:          "auto",
+		ResponseServiceTier:  "default",
+		ClientIP:             new("192.0.2.10"),
+		XForwardedFor:        new("203.0.113.5, 198.51.100.8"),
+		UserAgent:            new("test-client/1.0"),
+		ExecutorType:         "responses",
+		Endpoint:             "POST /v1/responses",
+		AuthType:             "apikey",
+		RequestID:            "req-log-42",
+		Provider:             "OpenAI Mirror",
+		Source:               "sk-provider-key",
+		AuthIndex:            "2",
+		Failed:               false,
+		StatusCode:           new(200),
+		Stream:               new(true),
+		LatencyMS:            2000,
+		TTFTMS:               new(int64(45)),
+		InputTokens:          10,
+		OutputTokens:         61,
+		ReasoningTokens:      2,
+		CacheReadTokens:      3,
+		CacheCreationTokens:  4,
+		TotalTokens:          18,
+		CostUSD:              0.1234,
+		CostAvailable:        true,
+		PricingStyle:         "claude",
 	}}}
 	router := NewRouter(nil, nil, provider, nil, AuthConfig{}, nil, "")
 	resp := serveAPIGet(router, "/api/v1/usage/events?range=24h")
@@ -345,7 +348,7 @@ func TestUsageEventsReturnsFilteredRows(t *testing.T) {
 		`"page_size":100`, `"total_pages":1`, `"source":"OpenAI Mirror"`,
 		`"auth_index":"2"`, `"request_id":"req-log-42"`, `"timestamp":"2026-04-22T19:00:00+08:00"`,
 		`"cache_read_tokens":3`, `"cache_creation_tokens":4`, `"reasoning_effort":"medium"`,
-		`"service_tier":"auto"`, `"response_service_tier":"default"`, `"client_ip":"192.0.2.10"`,
+		`"service_tier":"auto"`, `"effective_service_tier":"priority"`, `"response_service_tier":"default"`, `"client_ip":"192.0.2.10"`,
 		`"x_forwarded_for":"203.0.113.5, 198.51.100.8"`, `"user_agent":"test-client/1.0"`, `"endpoint":"POST /v1/responses"`,
 		`"ttft_ms":45`, `"speed_tps":30.5`, `"executor_type":"responses"`, `"status_code":200`, `"stream":true`,
 		`"cost_usd":0.1234`, `"cost_available":true`, `"pricing_style":"claude"`,
@@ -665,37 +668,38 @@ func TestUsageEventRequestLogDownloadSanitizesAttachmentFilename(t *testing.T) {
 
 func TestUsageEventsExportCSVReturnsFilteredRowsWithoutPagination(t *testing.T) {
 	provider := &usageEventsStub{exportEvents: []servicedto.UsageEventRecord{{
-		ID:                  52,
-		Timestamp:           time.Date(2026, 4, 22, 11, 0, 0, 0, time.UTC),
-		APIGroupKey:         "sk-export123456",
-		Model:               "claude-sonnet",
-		ModelAlias:          "sonnet-export",
-		ResponseModel:       "actual-export-model",
-		ReasoningEffort:     "medium",
-		ServiceTier:         "auto",
-		ResponseServiceTier: "default",
-		ClientIP:            new("192.0.2.10"),
-		XForwardedFor:       new("203.0.113.5, 198.51.100.8"),
-		UserAgent:           new("test-client/1.0"),
-		ExecutorType:        "responses",
-		Endpoint:            "POST /v1/responses",
-		AuthType:            "apikey",
-		Provider:            "Provider Fallback",
-		AuthIndex:           "authidx-export-main",
-		Failed:              true,
-		StatusCode:          new(429),
-		Stream:              new(false),
-		LatencyMS:           2000,
-		TTFTMS:              new(int64(45)),
-		InputTokens:         10,
-		OutputTokens:        61,
-		ReasoningTokens:     2,
-		CacheReadTokens:     3,
-		CacheCreationTokens: 4,
-		TotalTokens:         18,
-		CostUSD:             0.1234,
-		CostAvailable:       true,
-		PricingStyle:        "claude",
+		ID:                   52,
+		Timestamp:            time.Date(2026, 4, 22, 11, 0, 0, 0, time.UTC),
+		APIGroupKey:          "sk-export123456",
+		Model:                "claude-sonnet",
+		ModelAlias:           "sonnet-export",
+		ResponseModel:        "actual-export-model",
+		EffectiveServiceTier: "CustomTier",
+		ReasoningEffort:      "medium",
+		ServiceTier:          "auto",
+		ResponseServiceTier:  "default",
+		ClientIP:             new("192.0.2.10"),
+		XForwardedFor:        new("203.0.113.5, 198.51.100.8"),
+		UserAgent:            new("test-client/1.0"),
+		ExecutorType:         "responses",
+		Endpoint:             "POST /v1/responses",
+		AuthType:             "apikey",
+		Provider:             "Provider Fallback",
+		AuthIndex:            "authidx-export-main",
+		Failed:               true,
+		StatusCode:           new(429),
+		Stream:               new(false),
+		LatencyMS:            2000,
+		TTFTMS:               new(int64(45)),
+		InputTokens:          10,
+		OutputTokens:         61,
+		ReasoningTokens:      2,
+		CacheReadTokens:      3,
+		CacheCreationTokens:  4,
+		TotalTokens:          18,
+		CostUSD:              0.1234,
+		CostAvailable:        true,
+		PricingStyle:         "claude",
 	}}}
 	router := NewRouter(nil, nil, provider, nil, AuthConfig{}, nil, "", OptionalProviders{
 		CPAAPIKeys: &authCPAAPIKeyStub{row: entities.CPAAPIKey{
@@ -747,8 +751,8 @@ func TestUsageEventsExportCSVReturnsFilteredRowsWithoutPagination(t *testing.T) 
 	if !contains(body, "speed_tps,client_ip,x_forwarded_for,user_agent,input_tokens") || !contains(body, ",30.5,192.0.2.10,\"203.0.113.5, 198.51.100.8\",test-client/1.0,10,") {
 		t.Fatalf("expected client metadata after speed in csv export, got %s", body)
 	}
-	if !contains(body, "service_tier,response_service_tier,executor_type") || !contains(body, ",auto,default,responses,") {
-		t.Fatalf("expected separate request and response service tiers in csv export, got %s", body)
+	if !contains(body, "service_tier,effective_service_tier,response_service_tier,executor_type") || !contains(body, ",auto,CustomTier,default,responses,") {
+		t.Fatalf("expected separate client, outbound and response service tiers in csv export, got %s", body)
 	}
 	if !contains(body, "result,status_code,stream,endpoint") || !contains(body, "failed,429,false,POST /v1/responses") {
 		t.Fatalf("expected status_code and stream in csv export, got %s", body)
@@ -764,13 +768,14 @@ func TestUsageEventsExportCSVReturnsFilteredRowsWithoutPagination(t *testing.T) 
 	}
 }
 
-func TestUsageEventsExportCSVFormatsClientMetadataAsText(t *testing.T) {
+func TestUsageEventsExportCSVFormatsUntrustedMetadataAsText(t *testing.T) {
 	provider := &usageEventsStub{exportEvents: []servicedto.UsageEventRecord{{
-		ID:            54,
-		Timestamp:     time.Date(2026, 7, 29, 9, 0, 0, 0, time.UTC),
-		ClientIP:      new("=1+1"),
-		XForwardedFor: new("+SUM(1,1)"),
-		UserAgent:     new("@HYPERLINK(\"https://example.invalid\")"),
+		ID:                   54,
+		Timestamp:            time.Date(2026, 7, 29, 9, 0, 0, 0, time.UTC),
+		EffectiveServiceTier: "=1+1",
+		ClientIP:             new("=1+1"),
+		XForwardedFor:        new("+SUM(1,1)"),
+		UserAgent:            new("@HYPERLINK(\"https://example.invalid\")"),
 	}}}
 	router := NewRouter(nil, nil, provider, nil, AuthConfig{}, nil, "")
 	resp := serveAPIGet(router, "/api/v1/usage/events/export?range=24h&format=csv")
@@ -790,9 +795,10 @@ func TestUsageEventsExportCSVFormatsClientMetadataAsText(t *testing.T) {
 		columnIndexes[column] = index
 	}
 	for column, want := range map[string]string{
-		"client_ip":       "'=1+1",
-		"x_forwarded_for": "'+SUM(1,1)",
-		"user_agent":      "'@HYPERLINK(\"https://example.invalid\")",
+		"effective_service_tier": "'=1+1",
+		"client_ip":              "'=1+1",
+		"x_forwarded_for":        "'+SUM(1,1)",
+		"user_agent":             "'@HYPERLINK(\"https://example.invalid\")",
 	} {
 		index, ok := columnIndexes[column]
 		if !ok {
@@ -873,32 +879,33 @@ func TestUsageEventsExportAllowsTwoConcurrentStreamsAndRejectsThird(t *testing.T
 
 func TestUsageEventsExportJSONIncludesAllExportFields(t *testing.T) {
 	provider := &usageEventsStub{events: []servicedto.UsageEventRecord{{
-		ID:                  53,
-		Timestamp:           time.Date(2026, 4, 22, 11, 0, 0, 0, time.UTC),
-		APIGroupKey:         "sk-json-export",
-		Model:               "gpt-5",
-		ModelAlias:          "gpt-json-alias",
-		ServiceTier:         "auto",
-		ResponseServiceTier: "default",
-		ClientIP:            new("192.0.2.11"),
-		XForwardedFor:       new("203.0.113.6"),
-		UserAgent:           new("json-client/1.0"),
-		ExecutorType:        "chat_completions",
-		Endpoint:            "GET /v1/responses",
-		AuthType:            "oauth",
-		Source:              "claude-code",
-		AuthIndex:           "credential-export",
-		Failed:              false,
-		StatusCode:          new(200),
-		Stream:              new(true),
-		LatencyMS:           500,
-		InputTokens:         9,
-		OutputTokens:        5,
-		CacheReadTokens:     3,
-		CacheCreationTokens: 4,
-		TotalTokens:         14,
-		CostAvailable:       true,
-		PricingStyle:        "openai",
+		ID:                   53,
+		Timestamp:            time.Date(2026, 4, 22, 11, 0, 0, 0, time.UTC),
+		APIGroupKey:          "sk-json-export",
+		Model:                "gpt-5",
+		ModelAlias:           "gpt-json-alias",
+		EffectiveServiceTier: "ultrafast",
+		ServiceTier:          "auto",
+		ResponseServiceTier:  "default",
+		ClientIP:             new("192.0.2.11"),
+		XForwardedFor:        new("203.0.113.6"),
+		UserAgent:            new("json-client/1.0"),
+		ExecutorType:         "chat_completions",
+		Endpoint:             "GET /v1/responses",
+		AuthType:             "oauth",
+		Source:               "claude-code",
+		AuthIndex:            "credential-export",
+		Failed:               false,
+		StatusCode:           new(200),
+		Stream:               new(true),
+		LatencyMS:            500,
+		InputTokens:          9,
+		OutputTokens:         5,
+		CacheReadTokens:      3,
+		CacheCreationTokens:  4,
+		TotalTokens:          14,
+		CostAvailable:        true,
+		PricingStyle:         "openai",
 	}}}
 	router := NewRouter(nil, nil, provider, nil, AuthConfig{}, nil, "", OptionalProviders{
 		CPAAPIKeys: &authCPAAPIKeyStub{row: entities.CPAAPIKey{
@@ -924,7 +931,7 @@ func TestUsageEventsExportJSONIncludesAllExportFields(t *testing.T) {
 		`"executor_type":"chat_completions"`, `"endpoint":"GET /v1/responses"`, `"is_identity_deleted":true`,
 		`"api_key":"Team <Ops> & Co"`, `"cpa_api_key_id":"9"`, `"source_type":""`,
 		`"reasoning_effort":""`, `"ttft_ms":null`, `"speed_tps":10`,
-		`"service_tier":"auto"`, `"response_service_tier":"default"`, `"client_ip":"192.0.2.11"`,
+		`"service_tier":"auto"`, `"effective_service_tier":"ultrafast"`, `"response_service_tier":"default"`, `"client_ip":"192.0.2.11"`,
 		`"x_forwarded_for":"203.0.113.6"`, `"user_agent":"json-client/1.0"`, `"cache_read_tokens":3`,
 		`"cache_creation_tokens":4`, `"cache_read_rate":33.33333333333333`, `"status_code":200`, `"stream":true`,
 	} {
@@ -1347,6 +1354,128 @@ func TestUsageEventSourceFilterOptionsReturnsIdentitySources(t *testing.T) {
 
 //go:linkname usageEventSpeedTPS cpa-usage-keeper/internal/api.usageEventSpeedTPS
 func usageEventSpeedTPS(row servicedto.UsageEventRecord) *float64
+
+func TestUsageEventsIncludeLiveNegotiationAndValidation(t *testing.T) {
+	db := openAPITestDatabase(t)
+	notifier := service.NewUsageEventsNotifier()
+	provider := service.NewUsageService(db, emptyPricingCatalogForTest())
+	liveRouter := NewRouter(nil, nil, provider, nil, AuthConfig{}, nil, "", OptionalProviders{UsageEventsLive: notifier})
+
+	// 未传 include_live 或 include_live=false 时响应 JSON 保持旧字段集合，不输出任何实时元数据。
+	for _, path := range []string{
+		"/api/v1/usage/events?range=24h&page_size=20&cursor_mode=true",
+		"/api/v1/usage/events?range=24h&page=2&include_live=false",
+	} {
+		resp := serveAPIGet(liveRouter, path)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", path, resp.Code, resp.Body.String())
+		}
+		body := resp.Body.String()
+		for _, omitted := range []string{`"live_cursor"`, `"range_start"`, `"range_end"`, `"end_exclusive"`, `"snapshot_at"`} {
+			if contains(body, omitted) {
+				t.Fatalf("%s unexpectedly emitted %s: %s", path, omitted, body)
+			}
+		}
+	}
+
+	// 非法布尔值、非 cursor_mode、携带 cursor、无时间范围或显式 page > 1 全部返回 400。
+	seedCursor := base64.RawURLEncoding.EncodeToString([]byte(time.Now().UTC().Format(time.RFC3339Nano) + "|1"))
+	for _, invalidPath := range []string{
+		"/api/v1/usage/events?range=24h&cursor_mode=true&include_live=invalid",
+		"/api/v1/usage/events?range=24h&cursor_mode=true&include_live=",
+		"/api/v1/usage/events?range=24h&include_live=1",
+		"/api/v1/usage/events?range=24h&cursor_mode=false&include_live=true",
+		"/api/v1/usage/events?range=24h&cursor_mode=true&include_live=1&cursor=" + url.QueryEscape(seedCursor),
+		"/api/v1/usage/events?cursor_mode=true&source=shared-auth&auth_type=1&include_live=1",
+		"/api/v1/usage/events?range=24h&cursor_mode=true&page=2&include_live=1",
+	} {
+		resp := serveAPIGet(liveRouter, invalidPath)
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("%s expected 400, got %d body=%s", invalidPath, resp.Code, resp.Body.String())
+		}
+	}
+
+	// Custom 范围本身越界时仍沿用既有 409 冲突语义。
+	futureDay := time.Now().In(time.Local).AddDate(0, 0, 2).Format(time.DateOnly)
+	conflictResp := serveAPIGet(liveRouter, "/api/v1/usage/events?range=custom&unit=day&start="+futureDay+"&end="+futureDay+"&cursor_mode=true&include_live=1")
+	if conflictResp.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for future custom range, got %d body=%s", conflictResp.Code, conflictResp.Body.String())
+	}
+
+	// 空表支持 include_live=1 与显式 page=1，并输出 H0=0 的合法 live_cursor 与 no-store 头。
+	emptyResp := serveAPIGet(liveRouter, "/api/v1/usage/events?range=24h&page=1&page_size=20&cursor_mode=true&include_live=1")
+	if emptyResp.Code != http.StatusOK {
+		t.Fatalf("empty include_live status=%d body=%s", emptyResp.Code, emptyResp.Body.String())
+	}
+	assertNoStoreHeaders(t, emptyResp)
+	var emptyPayload map[string]any
+	if err := json.Unmarshal(emptyResp.Body.Bytes(), &emptyPayload); err != nil {
+		t.Fatalf("decode empty response: %v", err)
+	}
+	liveCursor, _ := emptyPayload["live_cursor"].(string)
+	decodedCursor, err := base64.RawURLEncoding.DecodeString(liveCursor)
+	if err != nil || !strings.HasPrefix(string(decodedCursor), "v1|0|") {
+		t.Fatalf("expected v1|0| live_cursor for empty table, got %q (%q, err=%v)", liveCursor, decodedCursor, err)
+	}
+	if emptyPayload["range_start"] == "" || emptyPayload["range_end"] == "" || emptyPayload["snapshot_at"] == "" || emptyPayload["end_exclusive"] != false {
+		t.Fatalf("missing live range metadata: %+v", emptyPayload)
+	}
+
+	// 全表非空但筛选 0 行时，live_cursor 仍记录全表高水位（含 > 2^53 大 ID）。
+	const bigID int64 = 9007199254740993
+	if _, _, err := repository.InsertUsageEvents(db, []entities.UsageEvent{{
+		ID:            bigID,
+		Timestamp:     time.Now().Add(-time.Minute),
+		Model:         "other",
+		CostUSD:       new(0.5),
+		CostAvailable: new(true),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	filteredEmpty := serveAPIGet(liveRouter, "/api/v1/usage/events?range=24h&page_size=20&cursor_mode=true&model=match&include_live=true")
+	if filteredEmpty.Code != http.StatusOK {
+		t.Fatalf("filtered empty status=%d body=%s", filteredEmpty.Code, filteredEmpty.Body.String())
+	}
+	var filteredPayload map[string]any
+	if err := json.Unmarshal(filteredEmpty.Body.Bytes(), &filteredPayload); err != nil {
+		t.Fatal(err)
+	}
+	if filteredPayload["total_count"] != float64(0) || len(filteredPayload["events"].([]any)) != 0 {
+		t.Fatalf("expected 0 filtered events: %+v", filteredPayload)
+	}
+	decodedBig, err := base64.RawURLEncoding.DecodeString(filteredPayload["live_cursor"].(string))
+	if err != nil || !strings.HasPrefix(string(decodedBig), "v1|9007199254740993|") {
+		t.Fatalf("expected global high id > 2^53 in live_cursor, got %q err=%v", decodedBig, err)
+	}
+
+	// 未装配 UsageEventsLive 或非 LiveProvider 时仍正常走 ListUsageEvents 返回 200 且省略 live_cursor。
+	for _, tc := range []struct {
+		name   string
+		router http.Handler
+	}{
+		{name: "without notifier", router: NewRouter(nil, nil, provider, nil, AuthConfig{}, nil, "")},
+		{name: "stub provider", router: NewRouter(nil, nil, &usageEventsStub{}, nil, AuthConfig{}, nil, "", OptionalProviders{UsageEventsLive: notifier})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			today := time.Now().In(time.Local).Format(time.DateOnly)
+			resp := serveAPIGet(tc.router, "/api/v1/usage/events?range=custom&unit=day&start="+today+"&end="+today+"&cursor_mode=true&include_live=1")
+			if resp.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+			}
+			assertNoStoreHeaders(t, resp)
+			var payload map[string]any
+			if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, hasCursor := payload["live_cursor"]; hasCursor {
+				t.Fatalf("expected live_cursor omitted without live capability: %+v", payload)
+			}
+			if payload["range_start"] == "" || payload["range_end"] == "" || payload["snapshot_at"] == "" || payload["end_exclusive"] != true {
+				t.Fatalf("expected range metadata even when live_cursor omitted: %+v", payload)
+			}
+		})
+	}
+}
 
 func contains(s string, sub string) bool {
 	return strings.Contains(s, sub)

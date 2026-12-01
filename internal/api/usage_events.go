@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -21,13 +22,18 @@ import (
 )
 
 type usageEventsResponse struct {
-	Events     []usageEventPayload `json:"events"`
-	TotalCount int64               `json:"total_count"`
-	Page       int                 `json:"page"`
-	PageSize   int                 `json:"page_size"`
-	TotalPages int                 `json:"total_pages"`
-	NextCursor string              `json:"next_cursor,omitempty"`
-	HasMore    bool                `json:"has_more"`
+	Events       []usageEventPayload `json:"events"`
+	TotalCount   int64               `json:"total_count"`
+	Page         int                 `json:"page"`
+	PageSize     int                 `json:"page_size"`
+	TotalPages   int                 `json:"total_pages"`
+	NextCursor   string              `json:"next_cursor,omitempty"`
+	HasMore      bool                `json:"has_more"`
+	LiveCursor   string              `json:"live_cursor,omitempty"`
+	RangeStart   string              `json:"range_start,omitempty"`
+	RangeEnd     string              `json:"range_end,omitempty"`
+	EndExclusive *bool               `json:"end_exclusive,omitempty"`
+	SnapshotAt   string              `json:"snapshot_at,omitempty"`
 }
 
 type usageSourceFilterOption struct {
@@ -42,36 +48,37 @@ type usageEventFilterOptionsResponse struct {
 }
 
 type usageEventPayload struct {
-	ID                  string                 `json:"id,omitempty"`
-	Timestamp           string                 `json:"timestamp"`
-	APIKey              string                 `json:"api_key,omitempty"`
-	Model               string                 `json:"model"`
-	ModelAlias          string                 `json:"model_alias,omitempty"`
-	ResponseModel       string                 `json:"response_model,omitempty"`
-	ReasoningEffort     string                 `json:"reasoning_effort,omitempty"`
-	ServiceTier         string                 `json:"service_tier,omitempty"`
-	ResponseServiceTier string                 `json:"response_service_tier,omitempty"`
-	ClientIP            *string                `json:"client_ip"`
-	XForwardedFor       *string                `json:"x_forwarded_for"`
-	UserAgent           *string                `json:"user_agent"`
-	ExecutorType        string                 `json:"executor_type,omitempty"`
-	Endpoint            string                 `json:"endpoint,omitempty"`
-	Source              string                 `json:"source"`
-	SourceRaw           string                 `json:"source_raw,omitempty"`
-	SourceType          string                 `json:"source_type,omitempty"`
-	AuthIndex           string                 `json:"auth_index,omitempty"`
-	RequestID           string                 `json:"request_id,omitempty"`
-	IsDelete            bool                   `json:"isDelete,omitempty"`
-	Failed              bool                   `json:"failed"`
-	StatusCode          *int                   `json:"status_code,omitempty"`
-	Stream              *bool                  `json:"stream,omitempty"`
-	LatencyMS           int64                  `json:"latency_ms"`
-	TTFTMS              *int64                 `json:"ttft_ms,omitempty"`
-	SpeedTPS            *float64               `json:"speed_tps,omitempty"`
-	Tokens              usageEventTokenPayload `json:"tokens"`
-	CostUSD             float64                `json:"cost_usd"`
-	CostAvailable       bool                   `json:"cost_available"`
-	PricingStyle        string                 `json:"pricing_style,omitempty"`
+	ID                   string                 `json:"id,omitempty"`
+	Timestamp            string                 `json:"timestamp"`
+	APIKey               string                 `json:"api_key,omitempty"`
+	Model                string                 `json:"model"`
+	ModelAlias           string                 `json:"model_alias,omitempty"`
+	ResponseModel        string                 `json:"response_model,omitempty"`
+	ReasoningEffort      string                 `json:"reasoning_effort,omitempty"`
+	ServiceTier          string                 `json:"service_tier,omitempty"`
+	EffectiveServiceTier string                 `json:"effective_service_tier,omitempty"`
+	ResponseServiceTier  string                 `json:"response_service_tier,omitempty"`
+	ClientIP             *string                `json:"client_ip"`
+	XForwardedFor        *string                `json:"x_forwarded_for"`
+	UserAgent            *string                `json:"user_agent"`
+	ExecutorType         string                 `json:"executor_type,omitempty"`
+	Endpoint             string                 `json:"endpoint,omitempty"`
+	Source               string                 `json:"source"`
+	SourceRaw            string                 `json:"source_raw,omitempty"`
+	SourceType           string                 `json:"source_type,omitempty"`
+	AuthIndex            string                 `json:"auth_index,omitempty"`
+	RequestID            string                 `json:"request_id,omitempty"`
+	IsDelete             bool                   `json:"isDelete,omitempty"`
+	Failed               bool                   `json:"failed"`
+	StatusCode           *int                   `json:"status_code,omitempty"`
+	Stream               *bool                  `json:"stream,omitempty"`
+	LatencyMS            int64                  `json:"latency_ms"`
+	TTFTMS               *int64                 `json:"ttft_ms,omitempty"`
+	SpeedTPS             *float64               `json:"speed_tps,omitempty"`
+	Tokens               usageEventTokenPayload `json:"tokens"`
+	CostUSD              float64                `json:"cost_usd"`
+	CostAvailable        bool                   `json:"cost_available"`
+	PricingStyle         string                 `json:"pricing_style,omitempty"`
 }
 
 type usageEventTokenPayload struct {
@@ -104,39 +111,40 @@ type usageEventRequestLogDownloadTokenPayload struct {
 }
 
 type usageEventExportPayload struct {
-	ID                  string   `json:"id"`
-	Timestamp           string   `json:"timestamp"`
-	APIKey              string   `json:"api_key"`
-	CPAAPIKeyID         string   `json:"cpa_api_key_id"`
-	Source              string   `json:"source"`
-	SourceType          string   `json:"source_type"`
-	AuthIndex           string   `json:"auth_index"`
-	IsIdentityDeleted   bool     `json:"is_identity_deleted"`
-	Model               string   `json:"model"`
-	ModelAlias          string   `json:"model_alias"`
-	ResponseModel       string   `json:"response_model"`
-	ReasoningEffort     string   `json:"reasoning_effort"`
-	ServiceTier         string   `json:"service_tier"`
-	ResponseServiceTier string   `json:"response_service_tier"`
-	ClientIP            *string  `json:"client_ip"`
-	XForwardedFor       *string  `json:"x_forwarded_for"`
-	UserAgent           *string  `json:"user_agent"`
-	ExecutorType        string   `json:"executor_type"`
-	Result              string   `json:"result"`
-	StatusCode          *int     `json:"status_code,omitempty"`
-	Stream              *bool    `json:"stream,omitempty"`
-	Endpoint            string   `json:"endpoint"`
-	TTFTMS              *int64   `json:"ttft_ms"`
-	LatencyMS           int64    `json:"latency_ms"`
-	SpeedTPS            *float64 `json:"speed_tps"`
-	InputTokens         int64    `json:"input_tokens"`
-	OutputTokens        int64    `json:"output_tokens"`
-	ReasoningTokens     int64    `json:"reasoning_tokens"`
-	CacheReadTokens     int64    `json:"cache_read_tokens"`
-	CacheCreationTokens int64    `json:"cache_creation_tokens"`
-	CacheReadRate       *float64 `json:"cache_read_rate"`
-	TotalTokens         int64    `json:"total_tokens"`
-	CostUSD             float64  `json:"cost_usd"`
+	ID                   string   `json:"id"`
+	Timestamp            string   `json:"timestamp"`
+	APIKey               string   `json:"api_key"`
+	CPAAPIKeyID          string   `json:"cpa_api_key_id"`
+	Source               string   `json:"source"`
+	SourceType           string   `json:"source_type"`
+	AuthIndex            string   `json:"auth_index"`
+	IsIdentityDeleted    bool     `json:"is_identity_deleted"`
+	Model                string   `json:"model"`
+	ModelAlias           string   `json:"model_alias"`
+	ResponseModel        string   `json:"response_model"`
+	ReasoningEffort      string   `json:"reasoning_effort"`
+	ServiceTier          string   `json:"service_tier"`
+	EffectiveServiceTier string   `json:"effective_service_tier"`
+	ResponseServiceTier  string   `json:"response_service_tier"`
+	ClientIP             *string  `json:"client_ip"`
+	XForwardedFor        *string  `json:"x_forwarded_for"`
+	UserAgent            *string  `json:"user_agent"`
+	ExecutorType         string   `json:"executor_type"`
+	Result               string   `json:"result"`
+	StatusCode           *int     `json:"status_code,omitempty"`
+	Stream               *bool    `json:"stream,omitempty"`
+	Endpoint             string   `json:"endpoint"`
+	TTFTMS               *int64   `json:"ttft_ms"`
+	LatencyMS            int64    `json:"latency_ms"`
+	SpeedTPS             *float64 `json:"speed_tps"`
+	InputTokens          int64    `json:"input_tokens"`
+	OutputTokens         int64    `json:"output_tokens"`
+	ReasoningTokens      int64    `json:"reasoning_tokens"`
+	CacheReadTokens      int64    `json:"cache_read_tokens"`
+	CacheCreationTokens  int64    `json:"cache_creation_tokens"`
+	CacheReadRate        *float64 `json:"cache_read_rate"`
+	TotalTokens          int64    `json:"total_tokens"`
+	CostUSD              float64  `json:"cost_usd"`
 }
 
 type usageEventStreamFunc func(func(servicedto.UsageEventRecord) error) error
@@ -151,6 +159,7 @@ func registerUsageEventsRoute(
 	requestLogProvider service.RequestLogProvider,
 	requestLogDownloadTokens *requestLogDownloadTokenStore,
 	requestLogAccessEnabled bool,
+	usageEventsLiveEnabled bool,
 ) {
 	exportSlots := make(chan struct{}, usageEventsExportMaxConcurrency)
 
@@ -178,7 +187,14 @@ func registerUsageEventsRoute(
 			return
 		}
 
-		filter, err := parseUsageFilterQuery(c.Request, timeutil.NormalizeStorageTime(time.Now()))
+		includeLive, err := parseUsageEventsIncludeLive(c.Request)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+
+		anchor := timeutil.NormalizeStorageTime(currentUsageEventsLiveRuntime().now())
+		filter, err := parseUsageFilterQuery(c.Request, anchor)
 		if err != nil {
 			writeUsageFilterParseError(c, err)
 			return
@@ -187,11 +203,31 @@ func registerUsageEventsRoute(
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
+		if includeLive {
+			if err := validateUsageEventsIncludeLiveQuery(c.Request, filter); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			setNoStoreHeaders(c)
+		}
 
-		rows, err := usageProvider.ListUsageEvents(c.Request.Context(), filter)
-		if err != nil {
-			writeInternalError(c, "list usage events failed", err)
-			return
+		var rows *servicedto.UsageEventsPage
+		var liveCursor string
+		if liveProvider, ok := usageProvider.(service.UsageEventsLiveProvider); includeLive && usageEventsLiveEnabled && ok {
+			// 在单一只读事务内同时拿到全局高水位与首屏，供后续 SSE 无重复 COUNT 续接。
+			var high int64
+			rows, high, err = liveProvider.LiveSnapshot(c.Request.Context(), filter)
+			if err != nil {
+				writeInternalError(c, "list usage events failed", err)
+				return
+			}
+			liveCursor = encodeUsageEventsLiveCursor(high, anchor, usageEventsLiveScopeHash(filter))
+		} else {
+			rows, err = usageProvider.ListUsageEvents(c.Request.Context(), filter)
+			if err != nil {
+				writeInternalError(c, "list usage events failed", err)
+				return
+			}
 		}
 
 		identities, err := loadUsageResolutionData(c, usageIdentityProvider)
@@ -209,7 +245,7 @@ func registerUsageEventsRoute(
 			lastEvent := rows.Events[len(rows.Events)-1]
 			nextCursor = encodeUsageEventsCursor(lastEvent.Timestamp, lastEvent.ID)
 		}
-		c.JSON(http.StatusOK, usageEventsResponse{
+		response := usageEventsResponse{
 			Events:     buildUsageEventsPayload(rows.Events, resolver, apiKeyInfos),
 			TotalCount: rows.TotalCount,
 			Page:       rows.Page,
@@ -217,7 +253,16 @@ func registerUsageEventsRoute(
 			TotalPages: rows.TotalPages,
 			NextCursor: nextCursor,
 			HasMore:    rows.HasMore,
-		})
+		}
+		if includeLive {
+			endExclusive := filter.EndExclusive
+			response.LiveCursor = liveCursor
+			response.RangeStart = timeutil.FormatStorageTime(*filter.StartTime)
+			response.RangeEnd = timeutil.FormatStorageTime(*filter.EndTime)
+			response.EndExclusive = &endExclusive
+			response.SnapshotAt = timeutil.FormatStorageTime(anchor)
+		}
+		c.JSON(http.StatusOK, response)
 	})
 
 	router.GET("/usage/events/:id/request-log", func(c *gin.Context) {
@@ -418,6 +463,47 @@ func applyUsageEventsSourceFilter(filter *servicedto.UsageFilter) error {
 	return nil
 }
 
+func parseUsageEventsIncludeLive(req *http.Request) (bool, error) {
+	if req == nil {
+		return false, nil
+	}
+	values, exists := req.URL.Query()["include_live"]
+	if !exists {
+		return false, nil
+	}
+	if len(values) != 1 {
+		return false, fmt.Errorf("invalid include_live")
+	}
+	raw := strings.TrimSpace(values[0])
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid include_live %q", raw)
+	}
+	return parsed, nil
+}
+
+// include_live 只允许用于带固定时间范围的首屏游标请求，拒绝历史翻页、无范围详情或显式 page > 1。
+func validateUsageEventsIncludeLiveQuery(req *http.Request, filter servicedto.UsageFilter) error {
+	if !filter.CursorMode {
+		return fmt.Errorf("include_live requires cursor_mode=true")
+	}
+	if filter.CursorTimestamp != nil || (req != nil && strings.TrimSpace(req.URL.Query().Get("cursor")) != "") {
+		return fmt.Errorf("include_live cannot be combined with cursor")
+	}
+	if filter.StartTime == nil || filter.EndTime == nil {
+		return fmt.Errorf("include_live requires a valid usage range")
+	}
+	if req != nil {
+		if pageValue := strings.TrimSpace(req.URL.Query().Get("page")); pageValue != "" {
+			page, err := strconv.Atoi(pageValue)
+			if err != nil || page > 1 {
+				return fmt.Errorf("include_live does not support page > 1")
+			}
+		}
+	}
+	return nil
+}
+
 // 列表结果先按 auth_index 解析展示名，再组装前端需要的事件 payload。
 func buildUsageEventsPayload(rows []servicedto.UsageEventRecord, resolver usageIdentityResolver, apiKeyInfos map[string]analysisAPIKeyInfo) []usageEventPayload {
 	if len(rows) == 0 {
@@ -432,34 +518,35 @@ func buildUsageEventsPayload(rows []servicedto.UsageEventRecord, resolver usageI
 			id = strconv.FormatInt(row.ID, 10)
 		}
 		payload = append(payload, usageEventPayload{
-			ID:                  id,
-			Timestamp:           timeutil.FormatStorageTime(row.Timestamp),
-			APIKey:              usageEventAPIKeyLabel(row.APIGroupKey, apiKeyInfos),
-			Model:               row.Model,
-			ModelAlias:          strings.TrimSpace(row.ModelAlias),
-			ResponseModel:       strings.TrimSpace(row.ResponseModel),
-			ReasoningEffort:     strings.TrimSpace(row.ReasoningEffort),
-			ServiceTier:         strings.TrimSpace(row.ServiceTier),
-			ResponseServiceTier: strings.TrimSpace(row.ResponseServiceTier),
-			ClientIP:            row.ClientIP,
-			XForwardedFor:       row.XForwardedFor,
-			UserAgent:           row.UserAgent,
-			ExecutorType:        strings.TrimSpace(row.ExecutorType),
-			Endpoint:            strings.TrimSpace(row.Endpoint),
-			Source:              source,
-			SourceType:          identity.Type,
-			AuthIndex:           row.AuthIndex,
-			RequestID:           strings.TrimSpace(row.RequestID),
-			IsDelete:            isDelete,
-			Failed:              row.Failed,
-			StatusCode:          row.StatusCode,
-			Stream:              row.Stream,
-			LatencyMS:           row.LatencyMS,
-			TTFTMS:              row.TTFTMS,
-			SpeedTPS:            usageEventSpeedTPS(row),
-			CostUSD:             row.CostUSD,
-			CostAvailable:       row.CostAvailable,
-			PricingStyle:        strings.TrimSpace(row.PricingStyle),
+			ID:                   id,
+			Timestamp:            timeutil.FormatStorageTime(row.Timestamp),
+			APIKey:               usageEventAPIKeyLabel(row.APIGroupKey, apiKeyInfos),
+			Model:                row.Model,
+			ModelAlias:           strings.TrimSpace(row.ModelAlias),
+			ResponseModel:        strings.TrimSpace(row.ResponseModel),
+			ReasoningEffort:      strings.TrimSpace(row.ReasoningEffort),
+			ServiceTier:          strings.TrimSpace(row.ServiceTier),
+			EffectiveServiceTier: strings.TrimSpace(row.EffectiveServiceTier),
+			ResponseServiceTier:  strings.TrimSpace(row.ResponseServiceTier),
+			ClientIP:             row.ClientIP,
+			XForwardedFor:        row.XForwardedFor,
+			UserAgent:            row.UserAgent,
+			ExecutorType:         strings.TrimSpace(row.ExecutorType),
+			Endpoint:             strings.TrimSpace(row.Endpoint),
+			Source:               source,
+			SourceType:           identity.Type,
+			AuthIndex:            row.AuthIndex,
+			RequestID:            strings.TrimSpace(row.RequestID),
+			IsDelete:             isDelete,
+			Failed:               row.Failed,
+			StatusCode:           row.StatusCode,
+			Stream:               row.Stream,
+			LatencyMS:            row.LatencyMS,
+			TTFTMS:               row.TTFTMS,
+			SpeedTPS:             usageEventSpeedTPS(row),
+			CostUSD:              row.CostUSD,
+			CostAvailable:        row.CostAvailable,
+			PricingStyle:         strings.TrimSpace(row.PricingStyle),
 			Tokens: usageEventTokenPayload{
 				InputTokens:         row.InputTokens,
 				OutputTokens:        row.OutputTokens,
@@ -522,39 +609,40 @@ func buildUsageEventExportPayload(row servicedto.UsageEventRecord, resolver usag
 		result = "failed"
 	}
 	return usageEventExportPayload{
-		ID:                  id,
-		Timestamp:           timeutil.FormatStorageTime(row.Timestamp),
-		APIKey:              usageEventAPIKeyLabel(row.APIGroupKey, apiKeyInfos),
-		CPAAPIKeyID:         usageEventCPAAPIKeyID(row.APIGroupKey, apiKeyInfos),
-		Source:              source,
-		SourceType:          identity.Type,
-		AuthIndex:           strings.TrimSpace(row.AuthIndex),
-		IsIdentityDeleted:   isIdentityDeleted,
-		Model:               row.Model,
-		ModelAlias:          strings.TrimSpace(row.ModelAlias),
-		ResponseModel:       strings.TrimSpace(row.ResponseModel),
-		ReasoningEffort:     strings.TrimSpace(row.ReasoningEffort),
-		ServiceTier:         strings.TrimSpace(row.ServiceTier),
-		ResponseServiceTier: strings.TrimSpace(row.ResponseServiceTier),
-		ClientIP:            row.ClientIP,
-		XForwardedFor:       row.XForwardedFor,
-		UserAgent:           row.UserAgent,
-		ExecutorType:        strings.TrimSpace(row.ExecutorType),
-		Result:              result,
-		StatusCode:          row.StatusCode,
-		Stream:              row.Stream,
-		Endpoint:            strings.TrimSpace(row.Endpoint),
-		TTFTMS:              row.TTFTMS,
-		LatencyMS:           row.LatencyMS,
-		SpeedTPS:            usageEventSpeedTPS(row),
-		InputTokens:         row.InputTokens,
-		OutputTokens:        row.OutputTokens,
-		ReasoningTokens:     row.ReasoningTokens,
-		CacheReadTokens:     row.CacheReadTokens,
-		CacheCreationTokens: row.CacheCreationTokens,
-		CacheReadRate:       usageEventCacheReadRate(row),
-		TotalTokens:         row.TotalTokens,
-		CostUSD:             row.CostUSD,
+		ID:                   id,
+		Timestamp:            timeutil.FormatStorageTime(row.Timestamp),
+		APIKey:               usageEventAPIKeyLabel(row.APIGroupKey, apiKeyInfos),
+		CPAAPIKeyID:          usageEventCPAAPIKeyID(row.APIGroupKey, apiKeyInfos),
+		Source:               source,
+		SourceType:           identity.Type,
+		AuthIndex:            strings.TrimSpace(row.AuthIndex),
+		IsIdentityDeleted:    isIdentityDeleted,
+		Model:                row.Model,
+		ModelAlias:           strings.TrimSpace(row.ModelAlias),
+		ResponseModel:        strings.TrimSpace(row.ResponseModel),
+		ReasoningEffort:      strings.TrimSpace(row.ReasoningEffort),
+		ServiceTier:          strings.TrimSpace(row.ServiceTier),
+		EffectiveServiceTier: strings.TrimSpace(row.EffectiveServiceTier),
+		ResponseServiceTier:  strings.TrimSpace(row.ResponseServiceTier),
+		ClientIP:             row.ClientIP,
+		XForwardedFor:        row.XForwardedFor,
+		UserAgent:            row.UserAgent,
+		ExecutorType:         strings.TrimSpace(row.ExecutorType),
+		Result:               result,
+		StatusCode:           row.StatusCode,
+		Stream:               row.Stream,
+		Endpoint:             strings.TrimSpace(row.Endpoint),
+		TTFTMS:               row.TTFTMS,
+		LatencyMS:            row.LatencyMS,
+		SpeedTPS:             usageEventSpeedTPS(row),
+		InputTokens:          row.InputTokens,
+		OutputTokens:         row.OutputTokens,
+		ReasoningTokens:      row.ReasoningTokens,
+		CacheReadTokens:      row.CacheReadTokens,
+		CacheCreationTokens:  row.CacheCreationTokens,
+		CacheReadRate:        usageEventCacheReadRate(row),
+		TotalTokens:          row.TotalTokens,
+		CostUSD:              row.CostUSD,
 	}
 }
 
@@ -589,6 +677,7 @@ var usageEventsExportCSVHeader = []string{
 	"response_model",
 	"reasoning_effort",
 	"service_tier",
+	"effective_service_tier",
 	"response_service_tier",
 	"executor_type",
 	"result",
@@ -789,6 +878,7 @@ func usageEventExportCSVRecord(event usageEventExportPayload) []string {
 		event.ResponseModel,
 		event.ReasoningEffort,
 		event.ServiceTier,
+		formatOptionalCSVText(&event.EffectiveServiceTier),
 		event.ResponseServiceTier,
 		event.ExecutorType,
 		event.Result,

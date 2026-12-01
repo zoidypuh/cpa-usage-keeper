@@ -1,9 +1,14 @@
-import { forwardRef, useImperativeHandle, useMemo, useState } from 'react'
+import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { CountBadge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { ConfirmModal } from '@/components/ui/ConfirmModal'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { IconButton } from '@/components/ui/IconButton'
+import { InlineNotice } from '@/components/ui/InlineNotice'
+import { SearchInput } from '@/components/ui/SearchInput'
 import { IconHistory, IconPlus, IconRefreshCw, IconTrash2 } from '@/components/ui/icons'
-import { Modal } from '@/components/ui/Modal'
-import { useModelPricingData } from '@/components/usage/hooks/useModelPricingData'
+import type { UseModelPricingDataReturn } from '@/components/usage/hooks/useModelPricingData'
 import { ApiError } from '@/lib/api'
 import type { ModelPricingConfig, PricingBasePrices, PricingRecalculationTask } from '@/lib/types'
 import { CompletePricingSyncModal } from './CompletePricingSyncModal'
@@ -17,6 +22,7 @@ type PriceKey = keyof PricingBasePrices
 const priceKeys: PriceKey[] = ['input', 'output', 'cache_read', 'cache_write']
 
 export interface PricingSettingsProps {
+  pricing: UseModelPricingDataReturn
   enabled?: boolean
   onAuthRequired?: () => void
   timezone?: string
@@ -29,11 +35,10 @@ export interface PricingSettingsHandle {
 
 // 完整模型配置列表负责添加、编辑与删除；写成功后重读配置，不改写历史费用。
 export const PricingSettings = forwardRef<PricingSettingsHandle, PricingSettingsProps>(function PricingSettings(
-  { enabled = true, onAuthRequired, timezone, onRecalculationSettled }: PricingSettingsProps,
+  { pricing, enabled = true, onAuthRequired, timezone, onRecalculationSettled }: PricingSettingsProps,
   ref,
 ) {
   const { t } = useTranslation()
-  const pricing = useModelPricingData({ enabled, onAuthRequired })
   const recalculation = usePricingRecalculation({ enabled, onAuthRequired, onSettled: (task) => {
     // 本页观测终态后实际重读当前价格列表；额度的旧本地响应由外层页面一并退休。
     void pricing.loadPricing()
@@ -57,6 +62,19 @@ export const PricingSettings = forwardRef<PricingSettingsHandle, PricingSettings
   const [notice, setNotice] = useState('')
   const [syncOpen, setSyncOpen] = useState(false)
   const [recalculationOpen, setRecalculationOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const listViewport = useRef<HTMLDivElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+
+  // 接口返回完整配置；搜索只过滤显示，不影响总数、同步、重算或新增候选。
+  const filteredModels = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return pricing.models.filter((config) => config.model.toLowerCase().includes(query))
+  }, [pricing.models, search])
+  const updateSearch = (value: string) => {
+    setSearch(value)
+    if (listViewport.current) listViewport.current.scrollTop = 0
+  }
 
   // 新增入口只列尚未配置的模型；编辑始终保留完整的现有配置。
   const availableModels = useMemo(() => {
@@ -103,38 +121,53 @@ export const PricingSettings = forwardRef<PricingSettingsHandle, PricingSettings
 
   return <section className={styles.settings} aria-label={t('usage_stats.model_price_settings_title')}>
     <div className={styles.listHeader}>
-      <h2>{t('usage_stats.model_price_settings_title')}</h2>
+      <div className={styles.titleGroup}>
+        <h2>{t('usage_stats.model_price_settings_title')}</h2>
+        <CountBadge>{pricing.models.length}</CountBadge>
+      </div>
       <div className={styles.headerActions}>
-        <Button type="button" variant="secondary" appearance="action" disabled={pricingLocked || pricing.loading || Boolean(pricing.error)}
+        <Button type="button" variant="secondary" appearance="action" className={styles.actionButton} disabled={pricingLocked || pricing.loading || Boolean(pricing.error)}
           onClick={() => { setNotice(''); setSyncOpen(true) }}><IconRefreshCw size={16} />{t('usage_stats.pricing_settings_sync_title')}</Button>
-        <Button type="button" variant="secondary" appearance="action" disabled={pricingLocked || pricing.loading || Boolean(pricing.error) || pricing.configRevision === null}
+        <Button type="button" variant="secondary" appearance="action" className={styles.actionButton} disabled={pricingLocked || pricing.loading || Boolean(pricing.error) || pricing.configRevision === null}
           onClick={() => { setNotice(''); setRecalculationOpen(true) }}><IconHistory size={16} />{t('usage_stats.pricing_recalculation_title')}</Button>
-        <Button type="button" appearance="action" disabled={pricingLocked || !availableModels.length || pricing.loading}
+        <Button type="button" appearance="action" className={styles.actionButton} disabled={pricingLocked || !availableModels.length || pricing.loading}
           onClick={() => openEditor(null)}><IconPlus size={16} />{t('usage_stats.pricing_settings_add')}</Button>
       </div>
     </div>
-    {recalculationRunning && recalculation.task ? <div className={styles.recalculationBanner} role="status">
-      <span>{t(`usage_stats.pricing_recalculation_${recalculation.task.status === 'running' ? recalculation.task.stage : recalculation.task.status}`)}
-        {recalculation.task.status === 'running' && recalculation.task.stage === 'events' && recalculation.task.total_count && recalculation.task.total_count > 0
-          ? ` · ${Math.min(100, Math.round(recalculation.task.processed_count / recalculation.task.total_count * 100))}%` : ''}</span>
-      {recalculationRunning ? <Button type="button" variant="secondary" appearance="action" onClick={() => setRecalculationOpen(true)}>
-        {t('usage_stats.pricing_recalculation_view_progress')}</Button> : null}
-    </div> : null}
-    {recalculation.connectionError ? <div className={styles.listError} role="status">
-      <span>{t('usage_stats.pricing_recalculation_connection_lost')}</span>
-      <Button type="button" variant="secondary" appearance="action" onClick={() => void recalculation.refreshCurrent()}>{t('common.retry')}</Button>
-    </div> : null}
+    {recalculationRunning && recalculation.task ? <InlineNotice
+      variant="info"
+      role="status"
+      className={styles.recalculationBanner}
+      action={<Button type="button" variant="secondary" appearance="action" className={styles.actionButton} onClick={() => setRecalculationOpen(true)}>
+        {t('usage_stats.pricing_recalculation_view_progress')}</Button>}
+    >
+      {t(`usage_stats.pricing_recalculation_${recalculation.task.status === 'running' ? recalculation.task.stage : recalculation.task.status}`)}
+      {recalculation.task.status === 'running' && recalculation.task.stage === 'events' && recalculation.task.total_count && recalculation.task.total_count > 0
+        ? ` · ${Math.min(100, Math.round(recalculation.task.processed_count / recalculation.task.total_count * 100))}%` : ''}
+    </InlineNotice> : null}
+    {recalculation.connectionError ? <InlineNotice
+      variant="warning"
+      role="status"
+      className={styles.listNotice}
+      action={<Button type="button" variant="secondary" appearance="action" className={styles.actionButton} onClick={() => void recalculation.refreshCurrent()}>{t('common.retry')}</Button>}
+    >
+      {t('usage_stats.pricing_recalculation_connection_lost')}
+    </InlineNotice> : null}
     <div className={styles.listLabel}>
-      <strong>{t('usage_stats.saved_prices')} · {pricing.models.length}</strong>
-      <span>{t('usage_stats.pricing_settings_price_unit')}</span>
+      <SearchInput ref={searchInput} value={search} placeholder={t('usage_stats.pricing_settings_search')} onChange={updateSearch} />
+      <span className={styles.priceUnit}>{t('usage_stats.pricing_settings_price_unit')}</span>
     </div>
-    {pricing.error ? <div className={styles.listError} role="status">
-      <span>{pricing.error}</span>
-      <Button type="button" variant="secondary" appearance="action" onClick={() => void pricing.loadPricing()}>{t('common.retry')}</Button>
-    </div> : null}
-    {pricing.loading && !pricing.models.length ? <p className={styles.empty}>{t('common.loading')}</p>
-      : pricing.models.length ? <div className={styles.modelList}>
-        {pricing.models.map((config) => <article className={styles.modelCard} key={config.model}>
+    {pricing.error ? <InlineNotice
+      variant="danger"
+      role="status"
+      className={styles.listNotice}
+      action={<Button type="button" variant="secondary" appearance="action" className={styles.actionButton} onClick={() => void pricing.loadPricing()}>{t('common.retry')}</Button>}
+    >
+      {pricing.error}
+    </InlineNotice> : null}
+    {pricing.loading && !pricing.models.length ? <EmptyState variant="plain" compact className={styles.emptyState} title={t('common.loading')} />
+      : filteredModels.length ? <div ref={listViewport} className={styles.modelList}>
+        {filteredModels.map((config) => <article className={styles.modelCard} key={config.model}>
           <div className={styles.modelName}>
             <strong>{config.model}</strong>
             <span>{t(`usage_stats.model_price_style_${config.pricing_style}`)}</span>
@@ -150,38 +183,49 @@ export const PricingSettings = forwardRef<PricingSettingsHandle, PricingSettings
             <PricingRuleCounts branches={config.branches.length} conditions={config.conditional_multipliers.length} />
           </div>
           <div className={styles.modelActions}>
-            <Button type="button" variant="secondary" appearance="action" disabled={pricingLocked} onClick={() => openEditor(config)}>{t('common.edit')}</Button>
-            <Button type="button" variant="ghost" appearance="action" aria-label={`${t('common.delete')} ${config.model}`}
+            <Button type="button" variant="secondary" appearance="action" className={`${styles.actionButton} ${styles.modelActionButton}`} disabled={pricingLocked} onClick={() => openEditor(config)}>{t('common.edit')}</Button>
+            <IconButton type="button" variant="danger" ariaLabel={`${t('common.delete')} ${config.model}`}
               disabled={pricingLocked}
-              className={styles.iconDelete} onClick={() => { setDeleteError(''); setDeleteTarget(config) }}><IconTrash2 size={16} /></Button>
+              className={styles.iconDelete} onClick={() => { setDeleteError(''); setDeleteTarget(config) }}><IconTrash2 size={16} /></IconButton>
           </div>
         </article>)}
-      </div> : <p className={styles.empty}>{t('usage_stats.model_price_empty')}</p>}
+      </div> : pricing.models.length ? <EmptyState
+        variant="plain"
+        compact
+        className={styles.emptyState}
+        title={t('usage_stats.models_no_matches')}
+        action={<Button type="button" variant="secondary" appearance="action" className={styles.actionButton} onClick={() => { updateSearch(''); searchInput.current?.focus() }}>{t('usage_stats.models_clear_filters')}</Button>}
+      /> : <EmptyState variant="plain" compact className={styles.emptyState} title={t('usage_stats.model_price_empty')} />}
 
     {notice ? <p className={styles.notice} role="status">{notice}</p> : null}
-    {recalculation.task?.status === 'failed' ? <p className={styles.listError} role="alert">
+    {recalculation.task?.status === 'failed' ? <InlineNotice variant="danger" role="alert" className={styles.listNotice}>
       {recalculation.task.error?.message || t('usage_stats.pricing_recalculation_failed')}
       {' '}{t('usage_stats.pricing_recalculation_partial_kept')}
-    </p> : null}
+    </InlineNotice> : null}
 
     {editorKey > 0 ? <ModelPricingEditor key={editorKey} open={editorOpen} initialConfig={editorConfig}
       modelOptions={availableModels} timezone={timezone} locked={pricingLocked} onClose={() => setEditorOpen(false)} onSave={saveModel} /> : null}
     <CompletePricingSyncModal open={syncOpen} models={pricing.models} locked={pricingLocked} onClose={() => setSyncOpen(false)}
-      onRefreshPricing={pricing.loadPricing} onNotice={setNotice} onAuthRequired={onAuthRequired}
+      onRefreshPricing={pricing.refreshAfterMutation} onNotice={setNotice} onAuthRequired={onAuthRequired}
       onPricingBusy={() => void recalculation.refreshCurrent()} />
     <PricingRecalculationModal open={recalculationOpen} models={pricing.models} configRevision={pricing.configRevision}
       task={recalculation.task} starting={recalculation.starting} error={recalculation.error}
       errorCode={recalculation.errorCode} connectionError={recalculation.connectionError}
       onStart={recalculation.start} onRefreshCurrent={recalculation.refreshCurrent} onReloadPricing={pricing.loadPricing}
       onClose={() => setRecalculationOpen(false)} onAuthRequired={onAuthRequired} />
-    <Modal open={deleteTarget !== null} title={t('usage_stats.pricing_settings_delete_title')}
-      onClose={() => { if (!deleting) setDeleteTarget(null) }} closeDisabled={deleting}
-      footer={<div className={styles.deleteFooter}>
-        <Button type="button" variant="secondary" appearance="action" disabled={deleting} onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
-        <Button type="button" variant="danger" appearance="action" disabled={pricingLocked} loading={deleting} onClick={() => void deleteModel()}>{t('common.delete')}</Button>
-      </div>}>
-      {deleteTarget ? <p>{t('usage_stats.pricing_settings_delete_body', { model: deleteTarget.model })}</p> : null}
-      {deleteError ? <p className={styles.listError} role="alert">{deleteError}</p> : null}
-    </Modal>
+    <ConfirmModal
+      open={deleteTarget !== null}
+      title={t('usage_stats.pricing_settings_delete_title')}
+      description={deleteTarget ? t('usage_stats.pricing_settings_delete_body', { model: deleteTarget.model }) : undefined}
+      cancelText={t('common.cancel')}
+      confirmText={t('common.delete')}
+      confirmVariant="danger"
+      confirmDisabled={pricingLocked}
+      loading={deleting}
+      onClose={() => { if (!deleting) setDeleteTarget(null) }}
+      onConfirm={deleteModel}
+    >
+      {deleteError ? <InlineNotice variant="danger" role="alert" className={styles.listNotice}>{deleteError}</InlineNotice> : null}
+    </ConfirmModal>
   </section>
 })

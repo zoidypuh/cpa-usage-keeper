@@ -97,6 +97,11 @@ func TestOrderedMigrationsPreservesExecutionOrder(t *testing.T) {
 		"20261009_remove_ranking",
 		"20261018_recover_execution_usage_events",
 		"20261020_add_auth_session_oidc_identity",
+		"20261023_usage_event_effective_service_tier",
+		"20261028_plugin_api_key_sources",
+		"20261029_usage_identity_siwc_fields",
+		"20261123_usage_overview_six_dimensions",
+		"20261125_quota_history_persisted_stats",
 	}
 	assertStringSlicesEqual(t, want, got)
 }

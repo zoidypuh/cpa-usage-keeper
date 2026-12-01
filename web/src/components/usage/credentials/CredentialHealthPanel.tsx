@@ -3,8 +3,8 @@ import { useTranslation } from 'react-i18next'
 import type { UsageCredentialHealth } from '@/lib/types'
 import { healthGreenThreshold } from '@/utils/usage/health'
 import { IconRefreshCw, IconTimer } from '@/components/ui/icons'
-import { cacheReadRateTone, credentialToneClassName, formatCredentialPercent } from './CredentialSectionShell'
-import styles from './CredentialSections.module.scss'
+import { cacheReadRateTone, credentialToneClassName, formatCredentialPercent } from './credentialMetrics'
+import styles from './CredentialHealthPanel.module.scss'
 
 type CredentialHealthBucketState = 'success' | 'warning' | 'failure' | 'empty'
 type CredentialHealthSummaryTone = 'healthy' | 'degraded' | 'unhealthy' | 'quiet'
@@ -32,6 +32,10 @@ interface CredentialHealthPanelProps {
   statsUpdatedAt?: string
   /** 最近 5h 窗口缓存率；传入时在 meta 区多加一行文字，不额外画图形。 */
   windowCacheReadRate?: number | null
+  variant?: 'full' | 'compact'
+  showCompactMeta?: boolean
+  showWindowLabel?: boolean
+  missingSnapshotAsUnavailable?: boolean
 }
 
 const HEALTH_WINDOW_MINUTES = 5 * 60
@@ -48,29 +52,37 @@ const healthCellStateClassName: Record<CredentialHealthBucketState, string> = {
   empty: styles.credentialHealthCellEmpty,
 }
 
-const healthMetaToneClassName: Record<CredentialHealthSummaryTone, string> = {
+export const healthMetaToneClassName: Record<CredentialHealthSummaryTone, string> = {
   healthy: styles.credentialHealthMetaHealthy,
   degraded: styles.credentialHealthMetaDegraded,
   unhealthy: styles.credentialHealthMetaUnhealthy,
   quiet: styles.credentialHealthMetaQuiet,
 }
 
-export function CredentialHealthPanel({ displayName, health, lastUsedAt, statsUpdatedAt, windowCacheReadRate }: CredentialHealthPanelProps) {
-  const { t } = useTranslation()
+// 外部卡片和详情共用同一组窗口桶及健康状态判定。
+export function useCredentialHealth(health: UsageCredentialHealth | undefined, t: CredentialHealthTranslate) {
   const buckets = useMemo(() => buildHealthBuckets(health), [health])
+  return { buckets, summary: resolveCredentialHealthSummary(buckets, health, t) }
+}
+
+export function CredentialHealthPanel({ displayName, health, lastUsedAt, statsUpdatedAt, windowCacheReadRate, variant = 'full', showCompactMeta = false, showWindowLabel = true, missingSnapshotAsUnavailable = false }: CredentialHealthPanelProps) {
+  const { t } = useTranslation()
+  const { buckets, summary } = useCredentialHealth(health, t)
   const score = resolveCredentialHealthScore(health, buckets)
-  const summary = resolveCredentialHealthSummary(buckets, health, t)
-  const lastUsed = formatCredentialHealthDate(lastUsedAt)
+  const lastUsed = formatCredentialHealthDate(lastUsedAt, variant === 'compact' ? '-' : '/')
   const statsUpdated = formatCredentialHealthDate(statsUpdatedAt)
   const showWindowCacheReadRate = windowCacheReadRate !== undefined
+  const compact = variant === 'compact'
+  const unavailable = missingSnapshotAsUnavailable && !health
+  const scoreLabel = unavailable ? '—' : `${score.toFixed(1)}%`
 
   return (
-    <div className={styles.credentialHealthPanel}>
+    <div className={`${styles.credentialHealthPanel} ${compact ? styles.credentialHealthCompact : ''} ${compact && !showWindowLabel ? styles.credentialHealthCompactNoWindow : ''}`.trim()} data-credential-health-variant={variant}>
       <div className={styles.credentialHealthChart}>
-        <div className={styles.credentialHealthHeader}>
+        {compact ? showWindowLabel && <span className={styles.credentialHealthWindow} title={t('usage_stats.credentials_health_last_5h')}>5h</span> : <div className={styles.credentialHealthHeader}>
           <span>{t('usage_stats.credentials_health_last_5h')}</span>
-          <strong>{score.toFixed(1)}%</strong>
-        </div>
+          <strong>{scoreLabel}</strong>
+        </div>}
         <div
           className={styles.credentialHealthGrid}
           role="list"
@@ -84,14 +96,14 @@ export function CredentialHealthPanel({ displayName, health, lastUsedAt, statsUp
                 key={`health-${index}`}
                 role="listitem"
                 className={`${styles.credentialHealthCell} ${healthCellStateClassName[bucket.state]}`.trim()}
-                aria-label={t('usage_stats.credentials_health_bucket_aria', {
+                aria-label={unavailable ? `${timeRange}: ${t('usage_stats.no_data')}` : t('usage_stats.credentials_health_bucket_aria', {
                   timeRange,
                   status,
                   successCount: bucket.successCount,
                   failureCount: bucket.failureCount,
                   rate: bucket.successRateLabel,
                 })}
-                style={{ height: `${bucket.heightPx}px` }}
+                style={{ height: `${compact ? 9 : bucket.heightPx}px` }}
               >
                 <span
                   className={`${styles.credentialHealthTooltip} ${
@@ -105,18 +117,34 @@ export function CredentialHealthPanel({ displayName, health, lastUsedAt, statsUp
                   aria-hidden="true"
                 >
                   <span className={styles.credentialHealthTooltipTime}>{timeRange}</span>
-                  <span className={styles.credentialHealthTooltipStats}>
+                  <span className={styles.credentialHealthTooltipStats}>{unavailable ? t('usage_stats.no_data') : <>
                     <span className={styles.credentialHealthTooltipSuccess}>{t('usage_stats.credentials_health_ok')} {bucket.successCount}</span>
                     <span className={styles.credentialHealthTooltipFailure}>{t('usage_stats.credentials_health_fail')} {bucket.failureCount}</span>
                     <span>{bucket.successRateLabel}</span>
-                  </span>
+                  </>}</span>
                 </span>
               </span>
             )
           })}
         </div>
+        {compact && <strong className={styles.credentialHealthCompactScore}>{scoreLabel}</strong>}
       </div>
-      <div className={`${styles.credentialHealthMeta} ${healthMetaToneClassName[summary.tone]}`.trim()}>
+      {compact ? showCompactMeta && (
+        <div className={`${styles.credentialHealthCompactMeta} ${healthMetaToneClassName[summary.tone]}`.trim()}>
+          <span className={styles.credentialHealthMetaStatus}>{summary.label}</span>
+          {showWindowCacheReadRate && (
+            <span className={styles.credentialHealthCompactCache}>
+              <span>{t('usage_stats.credentials_health_cache_short')}</span>
+              <span className={credentialToneClassName('credentialMetricValue', cacheReadRateTone(windowCacheReadRate ?? null))}>{formatCredentialPercent(windowCacheReadRate ?? null)}</span>
+            </span>
+          )}
+          {lastUsed && (
+            <span className={styles.credentialHealthCompactLastUsed} aria-label={`${t('usage_stats.credentials_last_used')} ${lastUsed}`}>
+              <span>{t('usage_stats.credentials_last_used')}</span> {lastUsed}
+            </span>
+          )}
+        </div>
+      ) : <div className={`${styles.credentialHealthMeta} ${healthMetaToneClassName[summary.tone]}`.trim()}>
         <div className={styles.credentialHealthMetaPrimary}>
           <span className={styles.credentialHealthMetaStatus}>{summary.label}</span>
           <span className={styles.credentialHealthMetaDetail}>{summary.detail}</span>
@@ -145,7 +173,7 @@ export function CredentialHealthPanel({ displayName, health, lastUsedAt, statsUp
             )}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   )
 }
@@ -409,13 +437,13 @@ function formatClockMinutes(value: number): string {
   return `${hours}:${minutes}`
 }
 
-function formatCredentialHealthDate(value: string | undefined): string {
+function formatCredentialHealthDate(value: string | undefined, dateSeparator: '-' | '/' = '/'): string {
   if (!value) {
     return ''
   }
   const apiDateTime = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/)
   if (apiDateTime) {
-    return `${apiDateTime[2]}/${apiDateTime[3]} ${apiDateTime[4]}:${apiDateTime[5]}`
+    return `${apiDateTime[2]}${dateSeparator}${apiDateTime[3]} ${apiDateTime[4]}:${apiDateTime[5]}`
   }
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) {
@@ -425,5 +453,5 @@ function formatCredentialHealthDate(value: string | undefined): string {
   const day = String(date.getDate()).padStart(2, '0')
   const hours = String(date.getHours()).padStart(2, '0')
   const minutes = String(date.getMinutes()).padStart(2, '0')
-  return `${month}/${day} ${hours}:${minutes}`
+  return `${month}${dateSeparator}${day} ${hours}:${minutes}`
 }
